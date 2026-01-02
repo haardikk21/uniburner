@@ -1,0 +1,24 @@
+// Contract addresses on Ethereum mainnet
+export const FIREPIT = '0x0D5Cd355e2aBEB8fb1552F56c965B867346d6721' as const;
+export const UNI_TOKEN = '0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984' as const;
+export const TOKEN_JAR = '0xf38521f130fcCF29dB1961597bc5d2B60F995f85' as const;
+
+export const WETH = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' as const;
+export const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as const;
+
+export const UNI_WETH_POOL = '0x360b9726186C0F62cc719450685ce70280774Dc8' as const;
+export const UNI_USDC_POOL = '0xD0fC8bA7E267f2bc56044A7715A489d851dC6D78' as const;
+
+export const UNISWAP_V3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984' as const;
+export const UNISWAP_V3_QUOTER = '0x61fFE014bA17989E743c5F6cB21bF9697530B21e' as const;
+export const UNISWAP_V3_FEE_ADAPTER = '0x5E74C9f42EEd283bFf3744fBD1889d398d40867d' as const;
+
+export const AAVE_V3_POOL_ADDRESSES_PROVIDER = '0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e' as const;
+
+// Uniswap V2
+export const UNISWAP_V2_FACTORY = '0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f' as const;
+export const UNISWAP_V2_ROUTER = '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D' as const;
+
+// Default values
+export const DEFAULT_MIN_PROFIT_UNI = 100n;
+export const MAX_RELEASE_LENGTH_DEFAULT = 20;
