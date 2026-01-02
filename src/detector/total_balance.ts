@@ -43,7 +43,7 @@ export class TotalTokenBalance {
   }
 
   truncateV3Fees() {
-    const TRUNCATE_LEN = 10;
+    const TRUNCATE_LEN = 30;
     if (this.via_v3.length <= TRUNCATE_LEN) return;
 
     this.via_v3.sort((a, b) => Number(b.amount - a.amount));

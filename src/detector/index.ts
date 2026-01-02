@@ -35,7 +35,7 @@ export class OpportunityDetector {
   private db: UniBurnerDB;
   private pricing: PricingEngine;
   private isRunning = false;
-  private checkInterval = 5000; // Check every 5 seconds
+  private checkInterval = 60_000; // Check every 60 seconds
   private onOpportunity?: (opportunity: ExecuteParams) => Promise<void>;
 
   constructor(
@@ -217,6 +217,27 @@ export class OpportunityDetector {
       }
 
       if (quote.address.toLowerCase() !== UNI_TOKEN.toLowerCase()) {
+
+        // if (isLP) {
+        //   const otherUnderlyingToken = info.token0 === quote.address ? info.token1 : info.token0;
+        //   const otherAmount = info.token0 === quote.address ? info.amount1 : info.amount0;
+        //   if (otherAmount && BigInt(otherAmount) > 0n) {
+        //     priceQuotesPromises.push(
+        //       this.pricing.getBestQuote(otherUnderlyingToken as Address, UNI_TOKEN, BigInt(otherAmount))
+        //         .then((priceQuote) => {
+        //           if (!priceQuote) return;
+        //           for (const hop of priceQuote.path) {
+        //             swapInstructionsWithTokenOut.push({
+        //               pool: hop.pool.address as Address,
+        //               token: hop.tokenIn,
+        //               tokenOut: hop.tokenOut
+        //             })
+        //           }
+        //         })
+        //     )
+        //   }
+        // }
+
         priceQuotesPromises.push(
           this.pricing.getBestQuote(quote.address as Address, UNI_TOKEN, amount)
             .then((priceQuote) => {

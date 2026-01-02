@@ -151,7 +151,14 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
 
         // Step 1: Collect V3 fees if needed
         if (executeParams.v3Collections.length > 0) {
-            IV3FeeAdapter(V3_FEE_ADAPTER).collect(executeParams.v3Collections);
+            for (uint256 i = 0; i < executeParams.v3Collections.length; i++) {
+                IV3FeeAdapter.CollectParams[]
+                    memory collectParams = new IV3FeeAdapter.CollectParams[](1);
+                collectParams[0] = executeParams.v3Collections[i];
+                try IV3FeeAdapter(V3_FEE_ADAPTER).collect(collectParams) {
+                    // Handle success
+                } catch {}
+            }
         }
 
         // Step 2: Approve UNI for Firepit and call release
@@ -190,7 +197,10 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
         IERC20(UNI_TOKEN).approve(address(POOL), totalRepayment);
 
         // Step 7. Transfer Profit
-        require(IERC20(UNI_TOKEN).transfer(owner(), uniBalance - totalRepayment), "PTF");
+        require(
+            IERC20(UNI_TOKEN).transfer(owner(), uniBalance - totalRepayment),
+            "PTF"
+        );
 
         return true;
     }

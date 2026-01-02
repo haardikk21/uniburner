@@ -178,7 +178,6 @@ process.on('SIGTERM', shutdown);
 
 // Start the bot
 async function main() {
-  console.log('Starting indexer...');
   await indexer.start();
 
   console.log('\nStarting opportunity detector...');

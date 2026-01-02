@@ -47,7 +47,7 @@ export class FlashbotsExecutor {
     this.walletClient = createWalletClient({
       account,
       chain: mainnet,
-      transport: http(),
+      transport: http(this.config.rpcUrl),
     }).extend(publicActions)
   }
 
@@ -92,66 +92,50 @@ export class FlashbotsExecutor {
     }
 
     try {
-      // Build transaction calldata
-      const txRequest: TransactionRequest = {
+      const preparedTxn = await this.walletClient.prepareTransactionRequest({
+        account: this.walletClient.account!,
         to: this.config.arbitrageContract,
-        from: this.walletClient.account!.address,
         data: encodeFunctionData({
           abi: uniburnerAbi,
           functionName: "executeArbitrage",
           args: [params]
         }),
-        value: 0,
-        chainId: 1,
-      }
+        chain: mainnet,
+      });
+      const signedTx = await this.walletClient.signTransaction(preparedTxn);
 
-      try {
-        const preparedTxn = await this.walletClient.prepareTransactionRequest({
-          account: this.walletClient.account!,
-          to: this.config.arbitrageContract,
-          data: encodeFunctionData({
-            abi: uniburnerAbi,
-            functionName: "executeArbitrage",
-            args: [params]
-          }),
-          chain: mainnet,
-        });
-        const signedTx = await this.walletClient.signTransaction(preparedTxn);
+      const currentBlock = await this.client.getBlockNumber();
+      const targetBlock = currentBlock + 1n;
 
-        const currentBlock = await this.client.getBlockNumber();
-        const targetBlock = currentBlock + 1n;
+      console.log(`Target block: ${targetBlock}`);
+      console.log(`Simulating bundle via Flashbots...`);
 
-        console.log(`Target block: ${targetBlock}`);
-        console.log(`Simulating bundle via Flashbots...`);
+      // Create bundle
+      const signedBundle = await this.flashbotsProvider.signBundle([
+        {
+          signedTransaction: signedTx,
+        }
+      ]);
 
-        // Create bundle
-        const signedBundle = await this.flashbotsProvider.signBundle([
-          {
-            signedTransaction: signedTx,
-          }
-        ]);
-
-        const bundleSubmission = await this.flashbotsProvider.sendRawBundle(signedBundle, Number(targetBlock));
-        console.log(`Bundle submitted: ${JSON.stringify(bundleSubmission)}`);
-        const result = await this.waitForInclusion(bundleSubmission, targetBlock, this.config.maxBlocksToWait)
-        return result;
-      } catch (error) {
-        const e = error as Error;
-        if (e.message.includes("NEP")) {
-          return {
-            success: false,
-            error: "Not enough profit"
-          }
+      const bundleSubmission = await this.flashbotsProvider.sendRawBundle(signedBundle, Number(targetBlock));
+      console.log(`Bundle submitted: ${JSON.stringify(bundleSubmission)}`);
+      const result = await this.waitForInclusion(bundleSubmission, targetBlock, this.config.maxBlocksToWait)
+      return result;
+    } catch (error) {
+      const e = error as Error;
+      if (e.message.includes("NEP")) {
+        return {
+          success: false,
+          error: "Not enough profit"
         }
       }
-    } catch (error) {
-      console.error('Execution error:', error);
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+
       return {
         success: false,
-        error: errorMessage,
-      };
+        error: e.message
+      }
     }
+
   }
 
 
