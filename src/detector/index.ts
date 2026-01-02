@@ -36,7 +36,7 @@ export class OpportunityDetector {
   private db: UniBurnerDB;
   private pricing: PricingEngine;
   private isRunning = false;
-  private checkInterval = 60_000; // Check every 60 seconds
+  private checkInterval = 6000; // Check every 6 seconds
   private blacklist: Set<string>;
   private onOpportunity?: (opportunity: ExecuteParams) => Promise<void>;
 
@@ -172,7 +172,7 @@ export class OpportunityDetector {
 
     const top20TotalTokensByValue = Array.from(theoreticalTokenUNIValues.entries())
       .sort((a, b) => Number(b[1] - a[1]))
-      .slice(0, 20);
+      .slice(0, 50);
 
     const top20AssetsToBeReleased = this.extractTopAssets(top20TotalTokensByValue, totalTokenBalances).sort((a, b) => Number(b.value - a.value)).slice(0, 20);
     let top20AssetsUNIValue = BigInt(0);
@@ -331,9 +331,14 @@ export class OpportunityDetector {
     }
     executeParams.swaps = dedupedInputTokens;
 
-    if (this.onOpportunity) {
-      await this.onOpportunity(executeParams);
+    if (top20AssetsUNIValue >= BigInt(parseUnits("3500", 18))) {
+      if (this.onOpportunity) {
+        await this.onOpportunity(executeParams);
+      }
+    } else {
+      console.log("😅 Skipping opportunity execution due to low UNI value")
     }
+
 
     return executeParams;
 
