@@ -13,8 +13,13 @@ import {
   UNISWAP_V3_FACTORY,
   UNISWAP_V3_QUOTER,
   UNISWAP_V3_FEE_ADAPTER,
+  UNISWAP_V2_FACTORY,
+  UNISWAP_V2_ROUTER,
 } from './constants';
 import { uniburnerAbi } from './abis/uniburner';
+import { uniswapV2Pair } from './abis/uniswapV2Pair';
+import { uniswapV2FactoryAbi } from './abis/uniswapV2Factory';
+import { uniswapV2RouterAbi } from './abis/uniswapV2Router';
 
 export function createClient(rpcUrl: string): PublicClient {
   return createPublicClient({
@@ -82,10 +87,26 @@ export function getUniV3FeeAdapterContract(client: PublicClient) {
   });
 }
 
-export function getUniburnerContract(client: PublicClient, contract: Address) {
+export function getUniV2PairContract(address: Address, client: PublicClient) {
   return getContract({
-    address: contract,
-    abi: uniburnerAbi,
+    address,
+    abi: uniswapV2Pair,
     client
+  })
+}
+
+export function getUniV2FactoryContract(client: PublicClient) {
+  return getContract({
+    address: UNISWAP_V2_FACTORY as Address,
+    abi: uniswapV2FactoryAbi,
+    client,
+  });
+}
+
+export function getUniV2RouterContract(client: PublicClient) {
+  return getContract({
+    address: UNISWAP_V2_ROUTER as Address,
+    abi: uniswapV2RouterAbi,
+    client,
   })
 }

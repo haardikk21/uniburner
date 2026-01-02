@@ -7,7 +7,7 @@ import { ethers } from 'ethers';
 import { UniBurnerDB } from '../db/schema';
 import type { ExecuteParams } from '../detector';
 import { uniburnerAbi } from '../abis/uniburner';
-import type { TransactionRequest } from 'ethers';
+import { writeFileSync } from "fs"
 
 export interface ExecutionConfig {
   rpcUrl: string;
@@ -87,6 +87,8 @@ export class FlashbotsExecutor {
    * Execute arbitrage via Flashbots
    */
   async execute(params: ExecuteParams): Promise<ExecutionResult> {
+    writeFileSync("params.json", this.stringifiedParams(params))
+
     if (!this.flashbotsProvider) {
       throw new Error('Flashbots provider not initialized');
     }
@@ -108,8 +110,6 @@ export class FlashbotsExecutor {
       const targetBlock = currentBlock + 1n;
 
       console.log(`Target block: ${targetBlock}`);
-      console.log(`Simulating bundle via Flashbots...`);
-
       // Create bundle
       const signedBundle = await this.flashbotsProvider.signBundle([
         {

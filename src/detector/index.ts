@@ -22,6 +22,7 @@ export type V3Collection = {
 }
 
 export type SwapInstruction = {
+  isV3: boolean;
   pool: Address;
   token: Address;
 }
@@ -36,6 +37,7 @@ export class OpportunityDetector {
   private pricing: PricingEngine;
   private isRunning = false;
   private checkInterval = 60_000; // Check every 60 seconds
+  private blacklist: Set<string>;
   private onOpportunity?: (opportunity: ExecuteParams) => Promise<void>;
 
   constructor(
@@ -47,6 +49,7 @@ export class OpportunityDetector {
     this.client = client;
     this.db = db;
     this.pricing = pricing;
+    this.blacklist = new Set();
     this.onOpportunity = onOpportunity;
   }
 
@@ -57,12 +60,17 @@ export class OpportunityDetector {
     }
 
     this.isRunning = true;
+    this.initBlacklist();
     this.startChecking();
   }
 
   stop() {
     this.isRunning = false;
     console.log('Opportunity detector stopped');
+  }
+
+  private initBlacklist() {
+    this.blacklist.add("0x40fd72257597aa14c7231a7b1aaa29fce868f677");
   }
 
   private startChecking() {
@@ -87,13 +95,6 @@ export class OpportunityDetector {
   }
 
   async checkForOpportunity(): Promise<ExecuteParams | null> {
-    // Get current threshold and MAX_RELEASE_LENGTH from Firepit
-    const firepitContract = getFirepitContract(this.client);
-    const [threshold, maxReleaseLength] = await Promise.all([
-      firepitContract.read.threshold(),
-      firepitContract.read.MAX_RELEASE_LENGTH(),
-    ]);
-
     // Token Address -> Balance
     const balances = this.db.getAllBalances();
     const v3Pools = this.db.getAllV3Pools();
@@ -107,6 +108,8 @@ export class OpportunityDetector {
 
       const tokenInfo = tokenInfos.get(balance.token);
       if (!tokenInfo) continue;
+
+      if (this.blacklist.has(tokenInfo.address.toLowerCase())) continue;
 
       if (tokenInfo.is_lp_token) {
         if (!tokenInfo.token0 || !tokenInfo.token1) continue;
@@ -161,7 +164,9 @@ export class OpportunityDetector {
       const spotPrice = spotPrices.get(token);
       if (!spotPrice) continue;
 
-      const value = JSBI.multiply(JSBI.BigInt(balance.total.toString()), JSBI.BigInt(spotPrice.uni_per_unit));
+      if (this.blacklist.has(token)) continue;
+
+      const value = this.getValueInUNI(balance.total, spotPrice.uni_per_unit, balance.token.decimals);
       theoreticalTokenUNIValues.set(token, BigInt(value.toString()));
     }
 
@@ -169,7 +174,7 @@ export class OpportunityDetector {
       .sort((a, b) => Number(b[1] - a[1]))
       .slice(0, 20);
 
-    const top20AssetsToBeReleased = this.extractTopAssets(top20TotalTokensByValue, totalTokenBalances).sort((a, b) => Number(b.amount - a.amount)).slice(0, 20);
+    const top20AssetsToBeReleased = this.extractTopAssets(top20TotalTokensByValue, totalTokenBalances).sort((a, b) => Number(b.value - a.value)).slice(0, 20);
     let top20AssetsUNIValue = BigInt(0);
     let v2LpWithdrawals = 0;
     let v3FeeCollections = 0;
@@ -184,23 +189,30 @@ export class OpportunityDetector {
     const swapInstructionsWithTokenOut: SwapInstructionWithTokenOut[] = [];
 
     console.log("================ TOP 20 ASSETS BY VALUE ==================");
+    const table = [];
     const priceQuotesPromises = [];
-    for (const { info, amount, quote, balance } of top20AssetsToBeReleased) {
+    for (const { info, amount, quote, value, balance } of top20AssetsToBeReleased) {
       const balance = totalTokenBalances.get(info.address!);
       if (!balance) continue;
       const spotPrice = spotPrices.get(quote.address!);
       if (!spotPrice) continue;
 
-      const value = BigInt(JSBI.multiply(JSBI.BigInt(amount.toString()), JSBI.BigInt(spotPrice.uni_per_unit)).toString());
       top20AssetsUNIValue += value;
-
       const isLP = info.name !== quote.name;
+      const address = isLP ? quote.address : info.address;
       const name = isLP ? `LP'd ${quote.name}` : info.name;
       const symbol = isLP ? quote.symbol : info.symbol;
       const worthUNI = formatUnits(value, 18);
       const bal = formatUnits(amount, info.decimals);
 
-      console.log(`${name} (${symbol}): ${worthUNI} UNI (Bal: ${bal})`)
+      table.push({
+        name,
+        symbol,
+        address,
+        value: worthUNI,
+        balance: bal,
+        spot: spotPrice.uni_per_unit
+      })
 
       if (isLP) {
         executeParams.lpTokens.push(info.address as Address)
@@ -208,11 +220,13 @@ export class OpportunityDetector {
       executeParams.assetsToRelease.push(info.address as Address)
       if (balance.via_v3.length > 0) {
         for (const v3 of balance.via_v3) {
-          executeParams.v3Collections.push({
-            pool: v3.pool.address as Address,
-            amount0Requested: maxUint128,
-            amount1Requested: maxUint128
-          })
+          if (!executeParams.v3Collections.some((s) => s.pool === v3.pool.address)) {
+            executeParams.v3Collections.push({
+              pool: v3.pool.address as Address,
+              amount0Requested: maxUint128,
+              amount1Requested: maxUint128
+            })
+          }
         }
       }
 
@@ -241,13 +255,23 @@ export class OpportunityDetector {
         priceQuotesPromises.push(
           this.pricing.getBestQuote(quote.address as Address, UNI_TOKEN, amount)
             .then((priceQuote) => {
-              if (!priceQuote) throw new Error(`No price quote found for ${quote.name} ${quote.symbol}`)
+              if (!priceQuote) throw new Error(`No price quote found for ${quote.name} ${quote.symbol} `)
               for (const hop of priceQuote.path) {
-                swapInstructionsWithTokenOut.push({
-                  pool: hop.pool.address as Address,
-                  token: hop.tokenIn,
-                  tokenOut: hop.tokenOut
-                })
+                if (hop.v2Pool !== null) {
+                  swapInstructionsWithTokenOut.push({
+                    isV3: false,
+                    pool: hop.v2Pool,
+                    token: hop.tokenIn,
+                    tokenOut: hop.tokenOut
+                  })
+                } else if (hop.v3Pool !== null) {
+                  swapInstructionsWithTokenOut.push({
+                    isV3: true,
+                    pool: hop.v3Pool.address as Address,
+                    token: hop.tokenIn,
+                    tokenOut: hop.tokenOut
+                  })
+                }
               }
             })
         )
@@ -257,7 +281,8 @@ export class OpportunityDetector {
       v3FeeCollections += balance.via_v3.length;
     }
     await Promise.all(priceQuotesPromises);
-    console.log(`Total: UNI Value: ${formatUnits(top20AssetsUNIValue, 18)} UNI | LP Withdrawals: ${v2LpWithdrawals} | V3 Collects: ${v3FeeCollections}`);
+    console.table(table);
+    console.log(`Total: UNI Value: ${formatUnits(top20AssetsUNIValue, 18)} UNI | LP Withdrawals: ${v2LpWithdrawals} | V3 Collects: ${v3FeeCollections} `);
 
     const consolidatedSwapRoutes: SwapInstruction[] = [];
     const swapsByTargetToken: Map<Address, SwapInstructionWithTokenOut[]> = new Map();
@@ -279,22 +304,28 @@ export class OpportunityDetector {
     const usdcSwaps = swapsByTargetToken.get(USDC)!;
     const wethSwaps = swapsByTargetToken.get(WETH)!
     const uniSwaps = swapsByTargetToken.get(UNI_TOKEN)!.filter((s) => s.token.toLowerCase() === WETH || s.token.toLowerCase() === USDC);
-    consolidatedSwapRoutes.push(...usdcSwaps.map((s) => ({ pool: s.pool, token: s.token })), ...wethSwaps.map((s) => ({ pool: s.pool, token: s.token })), ...uniSwaps.map((s) => ({ pool: s.pool, token: s.token })));
+    consolidatedSwapRoutes.push(
+      ...usdcSwaps.map((s) => ({ pool: s.pool, token: s.token, isV3: s.isV3 })),
+      ...wethSwaps.map((s) => ({ pool: s.pool, token: s.token, isV3: s.isV3 })),
+      ...uniSwaps.map((s) => ({ pool: s.pool, token: s.token, isV3: s.isV3 }))
+    );
     if (wethSwaps.length > 0) {
       consolidatedSwapRoutes.push({
-        token: WETH,
-        pool: UNI_WETH_POOL
+        token: WETH.toLowerCase() as Address,
+        pool: UNI_WETH_POOL.toLowerCase() as Address,
+        isV3: true,
       })
     }
     if (usdcSwaps.length > 0) {
       consolidatedSwapRoutes.push({
-        token: USDC,
-        pool: UNI_USDC_POOL
+        token: USDC.toLowerCase() as Address,
+        pool: UNI_USDC_POOL.toLowerCase() as Address,
+        isV3: true
       })
     }
     const dedupedInputTokens: SwapInstruction[] = [];
     for (const route of consolidatedSwapRoutes) {
-      if (!dedupedInputTokens.some((s) => s.token === route.token)) {
+      if (!dedupedInputTokens.some((s) => s.token.toLowerCase() === route.token.toLowerCase())) {
         dedupedInputTokens.push(route);
       }
     }
@@ -306,181 +337,27 @@ export class OpportunityDetector {
 
     return executeParams;
 
-    // Get all available tokens from three sources:
-    // 1. ERC-20 tokens in TOKEN_JAR
-    // 2. Underlying tokens of LP tokens in TOKEN_JAR
-    // 3. Uncollected V3 fees
-
-    // const allTokenValues: TokenValue[] = [];
-
-    // // 1. Process TOKEN_JAR balances
-    // for (const balance of balances) {
-    //   const tokenInfo = this.db.getToken(balance.token as Address);
-    //   if (!tokenInfo) continue;
-
-    //   const balanceAmount = BigInt(balance.balance);
-    //   if (balanceAmount === 0n) continue;
-
-    //   if (tokenInfo.is_lp_token) {
-    //     // For LP tokens, calculate underlying value
-    //     try {
-    //       const uniValue = await this.pricing.getLPTokenUNIValue(
-    //         balance.token as Address,
-    //         balanceAmount
-    //       );
-
-    //       allTokenValues.push({
-    //         token: balance.token as Address,
-    //         balance: balanceAmount,
-    //         valueInUNI: uniValue,
-    //         isLPToken: true,
-    //       });
-    //     } catch (error) {
-    //       console.error(`Error getting LP token value for ${balance.token}:`, error);
-    //     }
-    //   } else {
-    //     // For regular tokens, get direct UNI value
-    //     try {
-    //       const uniValue = await this.pricing.getUNIValue(
-    //         balance.token as Address,
-    //         balanceAmount
-    //       );
-
-    //       allTokenValues.push({
-    //         token: balance.token as Address,
-    //         balance: balanceAmount,
-    //         valueInUNI: uniValue,
-    //         isLPToken: false,
-    //       });
-    //     } catch (error) {
-    //       console.error(`Error getting token value for ${balance.token}:`, error);
-    //     }
-    //   }
-    // }
-
-    // // 2. Process uncollected V3 fees
-    // for (const pool of v3Pools) {
-    //   const fee0 = BigInt(pool.uncollected_fee0);
-    //   const fee1 = BigInt(pool.uncollected_fee1);
-
-    //   if (fee0 > 0n) {
-    //     try {
-    //       const uniValue = await this.pricing.getUNIValue(pool.token0 as Address, fee0);
-
-    //       allTokenValues.push({
-    //         token: pool.token0 as Address,
-    //         balance: fee0,
-    //         valueInUNI: uniValue,
-    //         isLPToken: false,
-    //         needsCollection: true,
-    //         poolAddress: pool.address as Address,
-    //       });
-    //     } catch (error) {
-    //       console.error(`Error getting V3 fee value for ${pool.token0}:`, error);
-    //     }
-    //   }
-
-    //   if (fee1 > 0n) {
-    //     try {
-    //       const uniValue = await this.pricing.getUNIValue(pool.token1 as Address, fee1);
-
-    //       allTokenValues.push({
-    //         token: pool.token1 as Address,
-    //         balance: fee1,
-    //         valueInUNI: uniValue,
-    //         isLPToken: false,
-    //         needsCollection: true,
-    //         poolAddress: pool.address as Address,
-    //       });
-    //     } catch (error) {
-    //       console.error(`Error getting V3 fee value for ${pool.token1}:`, error);
-    //     }
-    //   }
-    // }
-
-    // // Sort by UNI value descending
-    // allTokenValues.sort((a, b) => {
-    //   if (a.valueInUNI > b.valueInUNI) return -1;
-    //   if (a.valueInUNI < b.valueInUNI) return 1;
-    //   return 0;
-    // });
-
-    // // Take top MAX_RELEASE_LENGTH tokens
-    // const topTokens = allTokenValues.slice(0, Number(maxReleaseLength));
-
-    // // Calculate total UNI value
-    // const totalValueUNI = topTokens.reduce((sum, t) => sum + t.valueInUNI, 0n);
-
-    // console.log(`Top ${topTokens.length} tokens worth ${totalValueUNI.toString()} UNI (threshold: ${threshold.toString()} UNI)`);
-
-    // // Check if opportunity exists
-    // if (totalValueUNI <= threshold) {
-    //   return null; // Not profitable
-    // }
-
-    // // Create opportunity
-    // const v3PoolsToCollect = topTokens
-    //   .filter((t) => t.needsCollection && t.poolAddress)
-    //   .map((t) => {
-    //     const pool = this.db.getV3Pool(t.poolAddress!);
-    //     return {
-    //       pool: pool!.address as Address,
-    //       token0: pool!.token0 as Address,
-    //       token1: pool!.token1 as Address,
-    //       fee: pool!.fee,
-    //       uncollectedFee0: BigInt(pool!.uncollected_fee0),
-    //       uncollectedFee1: BigInt(pool!.uncollected_fee1),
-    //     };
-    //   });
-
-    // const opportunity: ArbitrageOpportunity = {
-    //   totalValueUNI,
-    //   threshold: threshold as bigint,
-    //   tokens: topTokens,
-    //   v3PoolsToCollect,
-    //   timestamp: Date.now(),
-    // };
-
-    // console.log('🔥 OPPORTUNITY FOUND!');
-    // console.log(`  Total value: ${totalValueUNI.toString()} UNI`);
-    // console.log(`  Threshold: ${threshold.toString()} UNI`);
-    // console.log(`  Potential profit: ${(totalValueUNI - (threshold as bigint)).toString()} UNI (before costs)`);
-    // console.log(`  Tokens: ${topTokens.length}`);
-    // console.log(`  V3 pools to collect: ${v3PoolsToCollect.length}`);
-
-    // // Save to database
-    // const oppId = this.db.insertOpportunity({
-    //   totalValueUNI,
-    //   threshold: threshold as bigint,
-    //   tokenCount: topTokens.length,
-    // });
-
-    // for (const token of topTokens) {
-    //   this.db.insertOpportunityToken(oppId, token);
-    // }
-
-    // // Call callback if provided
-    // if (this.onOpportunity) {
-    //   await this.onOpportunity(opportunity);
-    // }
-
-    // return opportunity;
   }
 
 
   extractTopAssets(topTokensByValue: [string, bigint][], totalBalances: Map<string, TotalTokenBalance>) {
-    const individualAssets: Array<{ info: TokenRow, quote: TokenRow, amount: bigint, balance: TotalTokenBalance }> = [];
+    const individualAssets: Array<{ info: TokenRow, quote: TokenRow, amount: bigint, balance: TotalTokenBalance, value: bigint }> = [];
     for (const [token, value] of topTokensByValue) {
       const balance = totalBalances.get(token);
       if (!balance) continue;
+
+      const spotPrice = this.db.getTokenSpotPrice(token as Address);
+      if (!spotPrice) continue;
 
       if (balance.direct > 0 || balance.fee > 0) {
         individualAssets.push({
           info: balance.token,
           quote: balance.token,
           amount: balance.direct + balance.fee,
-          balance
+          balance,
+          value: this.getValueInUNI(balance.direct + balance.fee, spotPrice.uni_per_unit, balance.token.decimals)
         })
+
       }
 
       if (balance.lp > 0) {
@@ -489,13 +366,26 @@ export class OpportunityDetector {
             info: viaLp.lp,
             quote: balance.token,
             amount: viaLp.amount,
-            balance
+            balance,
+            value: this.getValueInUNI(viaLp.amount, spotPrice.uni_per_unit, balance.token.decimals)
           })
+
         }
       }
     }
 
     return individualAssets;
+  }
+
+  getValueInUNI(amount: bigint, uniPerUnit: string, decimals: number) {
+    return BigInt(
+      JSBI.divide(
+        JSBI.multiply(
+          JSBI.BigInt(amount.toString()),
+          JSBI.BigInt(uniPerUnit)
+        ),
+        JSBI.BigInt(parseUnits("1", decimals).toString())).toString()
+    )
   }
 
 }

@@ -81,16 +81,20 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
     IPoolAddressesProvider public immutable ADDRESSES_PROVIDER;
     IPool public immutable POOL;
 
+    IUniswapV2Router public constant UNISWAP_V2_ROUTER =
+        IUniswapV2Router(0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D);
     address public constant FIREPIT =
         0x0D5Cd355e2aBEB8fb1552F56c965B867346d6721;
     address public constant UNI_TOKEN =
         0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984;
     address public constant V3_FEE_ADAPTER =
         0x5E74C9f42EEd283bFf3744fBD1889d398d40867d;
+
     bytes32 private constant ACTIVE_SWAP_POOL_SLOT =
         keccak256("active.swap.pool");
 
     struct SwapInstruction {
+        bool isV3;
         address pool;
         address token;
     }
@@ -185,7 +189,11 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
         // Step 4: Execute all swaps to convert everything to UNI
         for (uint256 i = 0; i < executeParams.swaps.length; i++) {
             SwapInstruction memory swap = executeParams.swaps[i];
-            _swapV3(swap);
+            if (swap.isV3) {
+                _swapV3(swap);
+            } else {
+                _swapV2(swap);
+            }
         }
 
         // Step 5: Check profit
@@ -226,6 +234,27 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
         );
     }
 
+    function _swapV2(SwapInstruction memory swap) internal {
+        IUniswapV2Pair pair = IUniswapV2Pair(swap.pool);
+        address token0 = pair.token0();
+        address token1 = pair.token1();
+
+        uint256 amountIn = IERC20(swap.token).balanceOf(address(this));
+        IERC20(swap.token).approve(address(UNISWAP_V2_ROUTER), amountIn);
+
+        address[] memory path = new address[](2);
+        path[0] = swap.token;
+        path[1] = token0 == swap.token ? token1 : token0;
+
+        UNISWAP_V2_ROUTER.swapExactTokensForTokens(
+            amountIn,
+            0,
+            path,
+            address(this),
+            block.timestamp
+        );
+    }
+
     /**
      * @dev Uniswap V3 callback for swaps
      */
@@ -234,28 +263,20 @@ contract UniBurner is IFlashLoanSimpleReceiver, Ownable {
         int256 amount1Delta,
         bytes calldata /*data*/
     ) external {
-        require(msg.sender == _tload(ACTIVE_SWAP_POOL_SLOT));
+        require(msg.sender == _tload(ACTIVE_SWAP_POOL_SLOT), "NAP");
         // Pay the pool
+        IUniswapV3Pool pool = IUniswapV3Pool(msg.sender);
         if (amount0Delta > 0) {
-            IUniswapV3Pool pool = IUniswapV3Pool(msg.sender);
-            require(
-                IERC20(pool.token0()).transfer(
-                    msg.sender,
-                    // forge-lint: disable-next-line(unsafe-typecast)
-                    uint256(amount0Delta)
-                ),
-                "A0DF"
-            );
+            IERC20 token0 = IERC20(pool.token0());
+            require(token0.balanceOf(address(this)) >= uint256(amount0Delta), "INSF0");
+
+            // forge-lint: disable-next-line(unsafe-typecast)
+            token0.safeTransfer(msg.sender, uint256(amount0Delta));
         } else if (amount1Delta > 0) {
-            IUniswapV3Pool pool = IUniswapV3Pool(msg.sender);
-            require(
-                IERC20(pool.token1()).transfer(
-                    msg.sender,
-                    // forge-lint: disable-next-line(unsafe-typecast)
-                    uint256(amount1Delta)
-                ),
-                "A1DF"
-            );
+            IERC20 token1 = IERC20(pool.token1());
+            require(token1.balanceOf(address(this)) >= uint256(amount1Delta), "INSF1");
+            // forge-lint: disable-next-line(unsafe-typecast)
+            token1.safeTransfer(msg.sender, uint256(amount1Delta));
         }
     }
 

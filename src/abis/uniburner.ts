@@ -55,6 +55,19 @@ export const uniburnerAbi = [
   },
   {
     "type": "function",
+    "name": "UNISWAP_V2_ROUTER",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IUniswapV2Router"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "UNI_TOKEN",
     "inputs": [],
     "outputs": [
@@ -125,6 +138,11 @@ export const uniburnerAbi = [
             "type": "tuple[]",
             "internalType": "struct UniBurner.SwapInstruction[]",
             "components": [
+              {
+                "name": "isV3",
+                "type": "bool",
+                "internalType": "bool"
+              },
               {
                 "name": "pool",
                 "type": "address",
@@ -299,6 +317,17 @@ export const uniburnerAbi = [
     "inputs": [
       {
         "name": "account",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "SafeERC20FailedOperation",
+    "inputs": [
+      {
+        "name": "token",
         "type": "address",
         "internalType": "address"
       }

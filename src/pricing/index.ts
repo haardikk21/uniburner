@@ -1,9 +1,8 @@
-import { type PublicClient, type Address, isAddress, parseUnits } from 'viem';
-import { getERC20Contract, getUniV3QuoterContract } from '../contracts';
-import { UNI_TOKEN, WETH, USDC, UNISWAP_V3_FACTORY, UNISWAP_V3_QUOTER } from '../constants';
-import type { UniBurnerDB, V3PoolRow } from '../db/schema';
 import JSBI from 'jsbi';
-
+import { type Address, encodePacked, isAddress, keccak256, parseUnits, type PublicClient } from 'viem';
+import { UNI_TOKEN, UNISWAP_V2_FACTORY, USDC, WETH } from '../constants';
+import { getERC20Contract, getUniV2PairContract, getUniV2RouterContract, getUniV3QuoterContract } from '../contracts';
+import type { UniBurnerDB, V3PoolRow } from '../db/schema';
 
 export interface PriceQuote {
   tokenIn: Address;
@@ -16,7 +15,8 @@ export interface PriceQuote {
 export interface SwapHop {
   tokenIn: Address;
   tokenOut: Address;
-  pool: V3PoolRow;
+  v3Pool: V3PoolRow | null;
+  v2Pool: Address | null;
 }
 
 export class PricingEngine {
@@ -53,8 +53,8 @@ export class PricingEngine {
           let amount0 = 0n;
           let amount1 = 0n;
           try {
-            amount0 = parseUnits("1", tokenInfo0.decimals);
-            amount1 = parseUnits("1", tokenInfo1.decimals);
+            amount0 = parseUnits("100", tokenInfo0.decimals);
+            amount1 = parseUnits("100", tokenInfo1.decimals);
           } catch (error) {
             return;
           }
@@ -75,7 +75,7 @@ export class PricingEngine {
         } else {
           let amount = 0n;
           try {
-            amount = parseUnits("1", tokenInfo.decimals);
+            amount = parseUnits("100", tokenInfo.decimals);
           } catch (error) {
             return;
           }
@@ -118,7 +118,7 @@ export class PricingEngine {
     }
 
     if (token.toLowerCase() === UNI_TOKEN.toLowerCase()) {
-      return JSBI.BigInt(1)
+      return JSBI.BigInt(parseUnits("1", 18).toString())
     }
 
     const quote = await this.getBestQuote(token, UNI_TOKEN, amount);
@@ -126,11 +126,17 @@ export class PricingEngine {
       return JSBI.BigInt(0)
     }
 
-    const uniPerUnit = JSBI.divide(
+    // return quote.amountOut.toString();
+    return JSBI.divide(
       JSBI.BigInt(quote.amountOut.toString()),
-      JSBI.BigInt(quote.amountIn.toString())
-    );
-    return uniPerUnit;
+      JSBI.BigInt(100)
+    )
+
+    // const uniPerUnit = JSBI.divide(
+    //   JSBI.BigInt(quote.amountOut.toString()),
+    //   JSBI.BigInt(quote.amountIn.toString())
+    // );
+    // return uniPerUnit;
   }
 
   /**
@@ -191,14 +197,17 @@ export class PricingEngine {
     amountIn: bigint
   ): Promise<PriceQuote | null> {
 
-    const [directQuote, wethQuote, usdcQuote] = await Promise.all([
+    const _quotes = await Promise.all([
+      this.getDirectV2Quote(tokenIn, tokenOut, amountIn),
+      this.getMultihopV2Quote(tokenIn, tokenOut, amountIn, WETH as Address),
+      this.getMultihopV2Quote(tokenIn, tokenOut, amountIn, USDC as Address),
       this.getDirectQuote(tokenIn, tokenOut, amountIn),
       this.getMultihopQuote(tokenIn, tokenOut, amountIn, WETH as Address),
       this.getMultihopQuote(tokenIn, tokenOut, amountIn, USDC as Address),
     ]);
 
     // Return the best quote
-    const quotes = [directQuote, wethQuote, usdcQuote].filter(
+    const quotes = _quotes.filter(
       (q): q is PriceQuote => q !== null
     );
 
@@ -209,6 +218,37 @@ export class PricingEngine {
     return quotes.reduce((best, current) =>
       current.amountOut > best.amountOut ? current : best
     );
+  }
+
+  private async getDirectV2Quote(
+    tokenIn: Address,
+    tokenOut: Address,
+    amountIn: bigint
+  ): Promise<PriceQuote | null> {
+    const pairAddress = this.getUniV2PairAddress(tokenIn, tokenOut);
+    const router = getUniV2RouterContract(this.client);
+    const pairContract = getUniV2PairContract(pairAddress, this.client);
+
+    try {
+      const zeroForOne = tokenIn.toLowerCase() < tokenOut.toLowerCase()
+      const [reserve0, reserve1] = await pairContract.read.getReserves();
+      const reserveIn = zeroForOne ? reserve0 : reserve1;
+      const reserveOut = zeroForOne ? reserve1 : reserve0;
+      const result = await router.read.getAmountOut([amountIn, reserveIn, reserveOut])
+      if (result > 0n) {
+        return {
+          tokenIn,
+          tokenOut,
+          amountIn,
+          amountOut: result,
+          path: [{ tokenIn, tokenOut, v2Pool: pairAddress, v3Pool: null }]
+        }
+      }
+    } catch (error) {
+      return null;
+    }
+
+    return null;
   }
 
   /**
@@ -240,7 +280,7 @@ export class PricingEngine {
               tokenOut,
               amountIn,
               amountOut,
-              path: [{ tokenIn, tokenOut, pool }],
+              path: [{ tokenIn, tokenOut, v3Pool: pool, v2Pool: null }],
             };
           }
         } catch (error) {
@@ -262,6 +302,34 @@ export class PricingEngine {
 
 
     return bestQuote ?? null;
+  }
+
+  private async getMultihopV2Quote(tokenIn: Address, tokenOut: Address, amountIn: bigint, intermediate: Address): Promise<PriceQuote | null> {
+    // Skip if tokenIn is already the intermediate
+    if (tokenIn.toLowerCase() === intermediate.toLowerCase()) {
+      return null;
+    }
+
+    // Skip if tokenOut is the intermediate (would be direct)
+    if (tokenOut.toLowerCase() === intermediate.toLowerCase()) {
+      return null;
+    }
+
+    const bestFirstHop = await this.getDirectV2Quote(tokenIn, intermediate, amountIn);
+    if (!bestFirstHop) return null;
+    const bestSecondHop = await this.getDirectV2Quote(intermediate, tokenOut, bestFirstHop.amountOut);
+    if (!bestSecondHop) return null;
+
+    return {
+      tokenIn,
+      tokenOut,
+      amountIn,
+      amountOut: bestSecondHop.amountOut,
+      path: [
+        ...bestFirstHop.path,
+        ...bestSecondHop.path,
+      ],
+    };
   }
 
   /**
@@ -301,4 +369,25 @@ export class PricingEngine {
     };
   }
 
+  getUniV2PairAddress(tokenA: Address, tokenB: Address): Address {
+    /**
+     * address pair = address(uint160(bytes20(keccak256(abi.encodePacked(
+       hex'ff',
+       factory,
+       keccak256(abi.encodePacked(token0, token1)),
+       hex'96e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f'
+     ))));
+     */
+    const token0 = tokenA.toLowerCase() < tokenB.toLowerCase() ? tokenA : tokenB;
+    const token1 = tokenA.toLowerCase() < tokenB.toLowerCase() ? tokenB : tokenA;
+    const packedArgs = encodePacked([`bytes1`, `address`, `bytes32`, `bytes32`], [
+      "0xff",
+      UNISWAP_V2_FACTORY,
+      keccak256(encodePacked(["address", "address"], [token0, token1])),
+      "0x96e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f"
+    ]);
+    const hash = keccak256(packedArgs);
+    const address = `0x${hash.slice(26)}` as `0x${string}`
+    return address;
+  }
 }

@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { formatUnits } from 'ethers';
 import type { Address } from 'viem';
 
 export interface TokenRow {
@@ -30,28 +31,6 @@ export interface V3PoolRow {
   uncollected_fee1: string;
   last_checked_block: number;
   timestamp: number;
-}
-
-export interface OpportunityRow {
-  id: number;
-  total_value_uni: string;
-  threshold: string;
-  token_count: number;
-  estimated_profit: string | null;
-  executed: number;
-  tx_hash: string | null;
-  actual_profit: string | null;
-  timestamp: number;
-}
-
-export interface OpportunityTokenRow {
-  opportunity_id: number;
-  token: string;
-  balance: string;
-  value_in_uni: string;
-  is_lp_token: number;
-  needs_collection: number;
-  pool_address: string | null;
 }
 
 export interface TokenSpotPriceRow {
@@ -334,73 +313,6 @@ export class UniBurnerDB {
     return allV3PoolsMap;
   }
 
-  // Opportunity operations
-  insertOpportunity(opportunity: {
-    totalValueUNI: bigint;
-    threshold: bigint;
-    tokenCount: number;
-    estimatedProfit?: bigint;
-  }): number {
-    const stmt = this.db.prepare(`
-      INSERT INTO opportunities (total_value_uni, threshold, token_count, estimated_profit, timestamp)
-      VALUES (?, ?, ?, ?, ?)
-    `);
-
-    const result = stmt.run(
-      opportunity.totalValueUNI.toString(),
-      opportunity.threshold.toString(),
-      opportunity.tokenCount,
-      opportunity.estimatedProfit?.toString() || null,
-      Date.now()
-    );
-
-    return Number(result.lastInsertRowid);
-  }
-
-  insertOpportunityToken(oppId: number, token: {
-    token: Address;
-    balance: bigint;
-    valueInUNI: bigint;
-    isLPToken: boolean;
-    needsCollection?: boolean;
-    poolAddress?: Address;
-  }) {
-    const stmt = this.db.prepare(`
-      INSERT INTO opportunity_tokens (opportunity_id, token, balance, value_in_uni, is_lp_token, needs_collection, pool_address)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    stmt.run(
-      oppId,
-      token.token.toLowerCase(),
-      token.balance.toString(),
-      token.valueInUNI.toString(),
-      token.isLPToken ? 1 : 0,
-      token.needsCollection ? 1 : 0,
-      token.poolAddress?.toLowerCase() || null
-    );
-  }
-
-  markOpportunityExecuted(oppId: number, txHash: string, actualProfit: bigint) {
-    const stmt = this.db.prepare(`
-      UPDATE opportunities
-      SET executed = 1, tx_hash = ?, actual_profit = ?
-      WHERE id = ?
-    `);
-
-    stmt.run(txHash, actualProfit.toString(), oppId);
-  }
-
-  getRecentOpportunities(limit: number = 10): OpportunityRow[] {
-    const stmt = this.db.prepare(`
-      SELECT * FROM opportunities
-      ORDER BY timestamp DESC
-      LIMIT ?
-    `);
-
-    return stmt.all(limit) as OpportunityRow[];
-  }
-
   // Sync state operations
   getSyncState(key: string): { block_number: number; timestamp: number } | null {
     const stmt = this.db.prepare('SELECT block_number, timestamp FROM sync_state WHERE key = ?');
@@ -423,6 +335,8 @@ export class UniBurnerDB {
   upsertTokenSpotPrice(token: Address, uniPerUnit: string, lastUpdated?: number) {
     const tokenInfo = this.getToken(token);
     if (!tokenInfo) return;
+
+    console.log(`PRICE UPDATE: 1 ${tokenInfo.symbol} = ${formatUnits(uniPerUnit, 18)} UNI`);
 
     const stmt = this.db.prepare(`
       INSERT INTO token_spot_prices (token, uni_per_unit, last_updated)

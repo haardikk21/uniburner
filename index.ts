@@ -6,10 +6,9 @@ import { UniBurnerDB } from './src/db/schema';
 import { Indexer } from './src/indexer';
 import { PricingEngine } from './src/pricing';
 import { OpportunityDetector, type ExecuteParams } from './src/detector';
-import { TransactionSimulator } from './src/simulator';
 import { FlashbotsExecutor, type ExecutionConfig } from './src/executor';
 import { DEFAULT_MIN_PROFIT_UNI } from './src/constants';
-import type { ArbitrageOpportunity } from './src/types';
+
 
 // Parse command line arguments
 const { values, positionals } = parseArgs({
@@ -24,10 +23,9 @@ const { values, positionals } = parseArgs({
       type: 'string',
       default: process.env.DB_PATH || './uniburner.db',
     },
-    'dry-run': {
+    'force-reprice': {
       type: 'boolean',
-      short: 'd',
-      default: false,
+      default: false
     },
     help: {
       type: 'boolean',
@@ -49,7 +47,6 @@ Usage: bun index.ts [options]
 Options:
   -m, --min-profit <UNI>    Minimum profit threshold in UNI (default: 100)
   --db-path <path>          Path to SQLite database file (default: ./uniburner.db)
-  -d, --dry-run             Simulate only, don't execute (default: false)
   -h, --help                Show this help message
 
 Environment Variables:
@@ -62,9 +59,6 @@ Environment Variables:
   DB_PATH                   Database path (can be overridden with --db-path)
 
 Examples:
-  # Run in dry-run mode to test without executing
-  bun index.ts --dry-run --min-profit 50
-
   # Run with custom min profit
   bun index.ts --min-profit 200
 
@@ -92,16 +86,14 @@ if (!WS_RPC_URL) {
   process.exit(1);
 }
 
-if (!values['dry-run']) {
-  if (!PRIVATE_KEY) {
-    console.error('Error: PRIVATE_KEY environment variable is required (unless using --dry-run)');
-    process.exit(1);
-  }
+if (!PRIVATE_KEY) {
+  console.error('Error: PRIVATE_KEY environment variable is required (unless using --dry-run)');
+  process.exit(1);
+}
 
-  if (!ARBITRAGE_CONTRACT) {
-    console.error('Error: ARBITRAGE_CONTRACT environment variable is required (unless using --dry-run)');
-    process.exit(1);
-  }
+if (!ARBITRAGE_CONTRACT) {
+  console.error('Error: ARBITRAGE_CONTRACT environment variable is required (unless using --dry-run)');
+  process.exit(1);
 }
 
 // Parse min profit
@@ -109,7 +101,6 @@ const minProfitUNI = BigInt(values['min-profit'] || '100') * 10n ** 18n; // Conv
 
 console.log('🔥 UniBurner - Uniswap Firepit Arbitrage Searcher');
 console.log('='.repeat(50));
-console.log(`Mode: ${values['dry-run'] ? 'DRY RUN (simulation only)' : 'LIVE'}`);
 console.log(`Min Profit: ${minProfitUNI / 10n ** 18n} UNI`);
 console.log(`Database: ${values['db-path']}`);
 console.log(`RPC: ${RPC_URL}`);
@@ -121,7 +112,7 @@ console.log();
 const client = createClient(RPC_URL);
 const db = new UniBurnerDB(values['db-path'] as string);
 const pricing = new PricingEngine(client, db);
-const indexer = new Indexer(client, db, pricing, WS_RPC_URL);
+const indexer = new Indexer(client, db, pricing, WS_RPC_URL, values['force-reprice']);
 
 
 const executionConfig: ExecutionConfig = {
@@ -147,11 +138,9 @@ const handleOpportunity = async (params: ExecuteParams) => {
     if (executionResult.success) {
       console.log('✅ Execution successful!');
       console.log(`   TX Hash: ${executionResult.txHash}`);
+      console.log(`   Explorer: https://etherscan.io/tx/${executionResult.txHash}`);
       console.log(`   Profit: ${executionResult.profitUNI} UNI`);
       console.log(`   Gas Used: ${executionResult.gasUsed}`);
-
-      // Mark opportunity as executed in DB
-      // TODO: Get opportunity ID and update
     } else {
       console.error(`❌ Execution failed: ${executionResult.error}`);
     }

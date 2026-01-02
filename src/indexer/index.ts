@@ -48,14 +48,16 @@ export class Indexer {
   private wsClient: PublicClient | null = null;
   private db: UniBurnerDB;
   private isRunning = false;
+  private forceReprice = false;
   private wsRpcUrl: string;
   private unwatchFns: Array<WatchBlocksReturnType | WatchEventReturnType> = [];
 
-  constructor(client: PublicClient, db: UniBurnerDB, pricing: PricingEngine, wsRpcUrl: string) {
+  constructor(client: PublicClient, db: UniBurnerDB, pricing: PricingEngine, wsRpcUrl: string, forceReprice: boolean) {
     this.client = client;
     this.pricing = pricing;
     this.db = db;
     this.wsRpcUrl = wsRpcUrl;
+    this.forceReprice = forceReprice;
   }
 
   async start() {
@@ -66,6 +68,12 @@ export class Indexer {
 
     this.isRunning = true;
     console.log('Starting indexer...');
+
+    // await this.pricing.updateSpotUNIValueForTokens([UNI_TOKEN])
+    if (this.forceReprice) {
+      const allTokens = this.db.getAllTokens().map((t) => t.address);
+      await this.pricing.updateSpotUNIValueForTokens(allTokens);
+    }
 
     // Initial sync
     await this.historicalSync();
@@ -159,6 +167,7 @@ export class Indexer {
 
         const allRawTransferLogs = [...transferToLogs, ...transferFromLogs];
         const allTransferLogs = this.parseTransferLogs(allRawTransferLogs);
+        const tokensToReprice = allTransferLogs.map((log) => log.address)
         if (allTransferLogs.length > 0) {
           console.log(`Received ${transferToLogs.length + transferFromLogs.length} Transfer events to / from ${TOKEN_JAR} `);
           await this.processTransferLogs(allTransferLogs);
@@ -205,6 +214,9 @@ export class Indexer {
         }
         if (poolsToReprice.length > 0) {
           promises.push(this.pricing.updateSpotUNIValueForPools(poolsToReprice));
+        }
+        if (tokensToReprice.length > 0) {
+          promises.push(this.pricing.updateSpotUNIValueForTokens(tokensToReprice));
         }
         await Promise.all(promises);
       }
