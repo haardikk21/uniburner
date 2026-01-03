@@ -191,7 +191,8 @@ export class OpportunityDetector {
     console.log("================ TOP 20 ASSETS BY VALUE ==================");
     const table = [];
     const priceQuotesPromises = [];
-    for (const { info, amount, quote, value, balance } of top20AssetsToBeReleased) {
+    let totalOut = BigInt(0);
+    for (const { info, amount, quote, quote2, amount2, value, balance } of top20AssetsToBeReleased) {
       const balance = totalTokenBalances.get(info.address!);
       if (!balance) continue;
       const spotPrice = spotPrices.get(quote.address!);
@@ -200,10 +201,11 @@ export class OpportunityDetector {
       top20AssetsUNIValue += value;
       const isLP = info.name !== quote.name;
       const address = isLP ? quote.address : info.address;
-      const name = isLP ? `LP'd ${quote.name}` : info.name;
-      const symbol = isLP ? quote.symbol : info.symbol;
+      const name = isLP ? `LP'd ${quote.name} + ${quote2?.name}` : info.name;
+      const symbol = isLP ? `${quote.symbol}/${quote2?.symbol}` : info.symbol;
       const worthUNI = formatUnits(value, 18);
       const bal = formatUnits(amount, info.decimals);
+      const bal2 = formatUnits(amount2 ?? 0n, quote2?.decimals ?? 18);
 
       table.push({
         name,
@@ -231,31 +233,43 @@ export class OpportunityDetector {
       }
 
       if (quote.address.toLowerCase() !== UNI_TOKEN.toLowerCase()) {
-
-        // if (isLP) {
-        //   const otherUnderlyingToken = info.token0 === quote.address ? info.token1 : info.token0;
-        //   const otherAmount = info.token0 === quote.address ? info.amount1 : info.amount0;
-        //   if (otherAmount && BigInt(otherAmount) > 0n) {
-        //     priceQuotesPromises.push(
-        //       this.pricing.getBestQuote(otherUnderlyingToken as Address, UNI_TOKEN, BigInt(otherAmount))
-        //         .then((priceQuote) => {
-        //           if (!priceQuote) return;
-        //           for (const hop of priceQuote.path) {
-        //             swapInstructionsWithTokenOut.push({
-        //               pool: hop.pool.address as Address,
-        //               token: hop.tokenIn,
-        //               tokenOut: hop.tokenOut
-        //             })
-        //           }
-        //         })
-        //     )
-        //   }
-        // }
+        if (isLP) {
+          const otherUnderlyingToken = info.token0 === quote.address ? info.token1 : info.token0;
+          const otherAmount = info.token0 === quote.address ? info.amount1 : info.amount0;
+          if (otherAmount && BigInt(otherAmount) > 0n) {
+            console.log("OTHER")
+            priceQuotesPromises.push(
+              this.pricing.getBestQuote(otherUnderlyingToken as Address, UNI_TOKEN, BigInt(otherAmount))
+                .then((priceQuote) => {
+                  if (!priceQuote) return;
+                  totalOut += priceQuote.amountOut;
+                  for (const hop of priceQuote.path) {
+                    if (hop.v2Pool !== null) {
+                      swapInstructionsWithTokenOut.push({
+                        isV3: false,
+                        pool: hop.v2Pool as Address,
+                        token: hop.tokenIn,
+                        tokenOut: hop.tokenOut
+                      })
+                    } else if (hop.v3Pool !== null) {
+                      swapInstructionsWithTokenOut.push({
+                        isV3: true,
+                        pool: hop.v3Pool.address as Address,
+                        token: hop.tokenIn,
+                        tokenOut: hop.tokenOut
+                      })
+                    }
+                  }
+                })
+            )
+          }
+        }
 
         priceQuotesPromises.push(
           this.pricing.getBestQuote(quote.address as Address, UNI_TOKEN, amount)
             .then((priceQuote) => {
               if (!priceQuote) throw new Error(`No price quote found for ${quote.name} ${quote.symbol} `)
+              totalOut += priceQuote.amountOut;
               for (const hop of priceQuote.path) {
                 if (hop.v2Pool !== null) {
                   swapInstructionsWithTokenOut.push({
@@ -282,7 +296,7 @@ export class OpportunityDetector {
     }
     await Promise.all(priceQuotesPromises);
     console.table(table);
-    console.log(`Total: UNI Value: ${formatUnits(top20AssetsUNIValue, 18)} UNI | LP Withdrawals: ${v2LpWithdrawals} | V3 Collects: ${v3FeeCollections} `);
+    console.log(`Total: Calculated UNI: ${formatUnits(top20AssetsUNIValue, 18)} UNI | Quoted UNI: ${formatUnits(totalOut, 18)} UNI | LP Withdrawals: ${v2LpWithdrawals} | V3 Collects: ${v3FeeCollections} `);
 
     const consolidatedSwapRoutes: SwapInstruction[] = [];
     const swapsByTargetToken: Map<Address, SwapInstructionWithTokenOut[]> = new Map();
@@ -346,7 +360,7 @@ export class OpportunityDetector {
 
 
   extractTopAssets(topTokensByValue: [string, bigint][], totalBalances: Map<string, TotalTokenBalance>) {
-    const individualAssets: Array<{ info: TokenRow, quote: TokenRow, amount: bigint, balance: TotalTokenBalance, value: bigint }> = [];
+    const individualAssets: Array<{ info: TokenRow, quote: TokenRow, quote2?: TokenRow, amount: bigint, amount2?: bigint, balance: TotalTokenBalance, value: bigint }> = [];
     for (const [token, value] of topTokensByValue) {
       const balance = totalBalances.get(token);
       if (!balance) continue;
@@ -367,14 +381,21 @@ export class OpportunityDetector {
 
       if (balance.lp > 0) {
         for (const viaLp of balance.via_lp) {
+          const token2 = viaLp.lp.token0! === balance.token.address ? viaLp.lp.token1! : viaLp.lp.token0!;
+          const token2TotalBalance = totalBalances.get(token2)!
+          const viaLp2 = token2TotalBalance.via_lp.find(via => via.lp.address === viaLp.lp.address)!;
+          const spotPrice2 = this.db.getTokenSpotPrice(token2 as Address)!;
+          const value = this.getValueInUNI(viaLp.amount, spotPrice.uni_per_unit, balance.token.decimals);
+          const value2 = this.getValueInUNI(viaLp2.amount, spotPrice2.uni_per_unit, token2TotalBalance.token.decimals);
           individualAssets.push({
             info: viaLp.lp,
             quote: balance.token,
+            quote2: token2TotalBalance.token,
             amount: viaLp.amount,
+            amount2: viaLp2?.amount,
             balance,
-            value: this.getValueInUNI(viaLp.amount, spotPrice.uni_per_unit, balance.token.decimals)
+            value: value + value2
           })
-
         }
       }
     }
